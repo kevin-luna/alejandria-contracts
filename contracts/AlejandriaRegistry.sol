@@ -43,15 +43,6 @@ contract AlejandriaRegistry {
         string ipfsHash;
     }
 
-    struct UpdateParams {
-        string title;
-        string[] authorNames;
-        address[] authorAddresses;
-        string institution;
-        string doi;
-        string ipfsHash;
-    }
-
     // ─── Estado ───────────────────────────────────────────────────────────────
 
     address public admin;
