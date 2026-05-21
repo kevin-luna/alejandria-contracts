@@ -11,10 +11,12 @@ contract AlejandriaRegistryTest is Test {
     address admin   = address(1);
     address alice   = address(2);
     address bob     = address(3);
-    address charlie = address(4);
 
     bytes32 constant HASH_A = keccak256("documento-tesis-alice");
     bytes32 constant HASH_B = keccak256("documento-articulo-bob");
+
+    string constant DOI_A = "10.1234/test-a";
+    string constant DOI_B = "10.5678/test-b";
 
     string[] emptyNames;
     address[] emptyAddrs;
@@ -52,7 +54,7 @@ contract AlejandriaRegistryTest is Test {
                 pubType:          AlejandriaRegistry.PublicationType.THESIS,
                 contentHash:      HASH_A,
                 institution:      "UNAM",
-                doi:              "10.1234/test",
+                doi:              DOI_A,
                 ipfsHash:         "QmHash123"
             })
         );
@@ -64,7 +66,7 @@ contract AlejandriaRegistryTest is Test {
         assertEq(uint8(pub.pubType), uint8(AlejandriaRegistry.PublicationType.THESIS));
         assertEq(pub.contentHash, HASH_A);
         assertEq(pub.institution, "UNAM");
-        assertEq(pub.doi, "10.1234/test");
+        assertEq(pub.doi, DOI_A);
         assertEq(pub.ipfsHash, "QmHash123");
         assertEq(pub.registrant, alice);
         assertTrue(pub.isActive);
@@ -127,31 +129,115 @@ contract AlejandriaRegistryTest is Test {
         vm.stopPrank();
     }
 
-    // --- verifyByHash ---
+    function test_Register_RevertOn_DuplicateDoi() public {
+        vm.startPrank(alice);
+        registry.register(
+            AlejandriaRegistry.RegisterParams({
+                title: "Doc A", authorNames: emptyNames, authorAddresses: emptyAddrs,
+                pubType: AlejandriaRegistry.PublicationType.OTHER,
+                contentHash: HASH_A, institution: "", doi: DOI_A, ipfsHash: ""
+            })
+        );
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                AlejandriaRegistry.DoiAlreadyRegistered.selector,
+                DOI_A
+            )
+        );
+        registry.register(
+            AlejandriaRegistry.RegisterParams({
+                title: "Doc B", authorNames: emptyNames, authorAddresses: emptyAddrs,
+                pubType: AlejandriaRegistry.PublicationType.OTHER,
+                contentHash: HASH_B, institution: "", doi: DOI_A, ipfsHash: ""
+            })
+        );
+        vm.stopPrank();
+    }
 
-    function test_VerifyByHash_ActivePublication() public {
+    function test_Register_AllowsEmptyDoi() public {
+        vm.startPrank(alice);
+        _registerDefault(HASH_A);           // doi = ""
+        _registerDefault(HASH_B);           // doi = "", no debe fallar
+        vm.stopPrank();
+        assertEq(registry.totalPublications(), 2);
+    }
+
+    // --- getByHash ---
+
+    function test_GetByHash_ReturnsPublication() public {
         vm.prank(alice);
-        _registerDefault(HASH_A);
+        registry.register(
+            AlejandriaRegistry.RegisterParams({
+                title: "Tesis Hash", authorNames: emptyNames, authorAddresses: emptyAddrs,
+                pubType: AlejandriaRegistry.PublicationType.THESIS,
+                contentHash: HASH_A, institution: "", doi: "", ipfsHash: ""
+            })
+        );
 
-        (bool registered, uint256 id) = registry.verifyByHash(HASH_A);
-        assertTrue(registered);
-        assertEq(id, 1);
+        AlejandriaRegistry.Publication memory pub = registry.getByHash(HASH_A);
+        assertEq(pub.title, "Tesis Hash");
+        assertEq(pub.contentHash, HASH_A);
+        assertEq(uint8(pub.pubType), uint8(AlejandriaRegistry.PublicationType.THESIS));
     }
 
-    function test_VerifyByHash_UnknownHash() public view {
-        (bool registered, uint256 id) = registry.verifyByHash(HASH_B);
-        assertFalse(registered);
-        assertEq(id, 0);
+    function test_GetByHash_RevertOn_UnknownHash() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.HashNotFound.selector, HASH_B)
+        );
+        registry.getByHash(HASH_B);
     }
 
-    function test_VerifyByHash_RevokedPublication() public {
+    function test_GetByHash_WorksForRevokedPublication() public {
         vm.startPrank(alice);
         uint256 id = _registerDefault(HASH_A);
         registry.revoke(id);
         vm.stopPrank();
 
-        (bool registered,) = registry.verifyByHash(HASH_A);
-        assertFalse(registered);
+        AlejandriaRegistry.Publication memory pub = registry.getByHash(HASH_A);
+        assertFalse(pub.isActive);
+        assertEq(pub.contentHash, HASH_A);
+    }
+
+    // --- getByDoi ---
+
+    function test_GetByDoi_ReturnsPublication() public {
+        vm.prank(alice);
+        registry.register(
+            AlejandriaRegistry.RegisterParams({
+                title: "Articulo DOI", authorNames: emptyNames, authorAddresses: emptyAddrs,
+                pubType: AlejandriaRegistry.PublicationType.ARTICLE,
+                contentHash: HASH_A, institution: "", doi: DOI_A, ipfsHash: ""
+            })
+        );
+
+        AlejandriaRegistry.Publication memory pub = registry.getByDoi(DOI_A);
+        assertEq(pub.title, "Articulo DOI");
+        assertEq(pub.doi, DOI_A);
+        assertEq(uint8(pub.pubType), uint8(AlejandriaRegistry.PublicationType.ARTICLE));
+    }
+
+    function test_GetByDoi_RevertOn_UnknownDoi() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.DoiNotFound.selector, DOI_B)
+        );
+        registry.getByDoi(DOI_B);
+    }
+
+    function test_GetByDoi_WorksForRevokedPublication() public {
+        vm.startPrank(alice);
+        registry.register(
+            AlejandriaRegistry.RegisterParams({
+                title: "Publicacion revocada", authorNames: emptyNames, authorAddresses: emptyAddrs,
+                pubType: AlejandriaRegistry.PublicationType.OTHER,
+                contentHash: HASH_A, institution: "", doi: DOI_A, ipfsHash: ""
+            })
+        );
+        registry.revoke(1);
+        vm.stopPrank();
+
+        AlejandriaRegistry.Publication memory pub = registry.getByDoi(DOI_A);
+        assertFalse(pub.isActive);
+        assertEq(pub.doi, DOI_A);
     }
 
     // --- revoke ---
@@ -246,7 +332,7 @@ contract AlejandriaRegistryTest is Test {
                 pubType:         AlejandriaRegistry.PublicationType.OTHER,
                 contentHash:     hash,
                 institution:     "Universidad de prueba",
-                doi:             "10.0000/test",
+                doi:             "",   // vacío para no generar conflictos de DOI
                 ipfsHash:        ""
             })
         );

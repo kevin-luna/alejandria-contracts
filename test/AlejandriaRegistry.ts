@@ -46,7 +46,7 @@ describe("AlejandriaRegistry", async function () {
       pubType,
       contentHash:     hash,
       institution:     "Universidad de prueba",
-      doi:             "10.0000/test",
+      doi:             "",        // vacío por defecto; el DOI es opcional
       ipfsHash:        "",
       ...overrides,
     } as const;
@@ -148,29 +148,94 @@ describe("AlejandriaRegistry", async function () {
     await assert.rejects(registerDefault(registry, HASH_A), /ContentHashAlreadyRegistered/);
   });
 
-  // --- verifyByHash ---
-
-  it("verifyByHash: devuelve true para publicación activa", async () => {
+  it("register: revierte con DOI duplicado", async () => {
     const registry = await deployRegistry();
-    await registerDefault(registry, HASH_A);
-    const [registered, id] = await registry.read.verifyByHash([HASH_A]);
-    assert.equal(registered, true);
-    assert.equal(id, 1n);
+    await registry.write.register(
+      [makeRegisterParams(HASH_A, PublicationType.OTHER, { doi: "10.9999/dup" })],
+      { account: alice.account },
+    );
+    await assert.rejects(
+      registry.write.register(
+        [makeRegisterParams(HASH_B, PublicationType.OTHER, { doi: "10.9999/dup" })],
+        { account: alice.account },
+      ),
+      /DoiAlreadyRegistered/,
+    );
   });
 
-  it("verifyByHash: devuelve false para hash desconocido", async () => {
+  it("register: permite registrar sin DOI", async () => {
     const registry = await deployRegistry();
-    const [registered, id] = await registry.read.verifyByHash([HASH_B]);
-    assert.equal(registered, false);
-    assert.equal(id, 0n);
+    await registerDefault(registry, HASH_A);   // doi = ""
+    await registerDefault(registry, HASH_B);   // doi = "" de nuevo, no debe fallar
+    assert.equal(await registry.read.totalPublications(), 2n);
   });
 
-  it("verifyByHash: devuelve false para publicación revocada", async () => {
+  // --- getByHash ---
+
+  it("getByHash: devuelve la publicación por hash de contenido", async () => {
+    const registry = await deployRegistry();
+    await registry.write.register(
+      [makeRegisterParams(HASH_A, PublicationType.THESIS, { title: "Tesis Hash" })],
+      { account: alice.account },
+    );
+    const pub = await registry.read.getByHash([HASH_A]);
+    assert.equal(pub.title, "Tesis Hash");
+    assert.equal(pub.contentHash, HASH_A);
+    assert.equal(pub.pubType, PublicationType.THESIS);
+  });
+
+  it("getByHash: revierte con HashNotFound para hash desconocido", async () => {
+    const registry = await deployRegistry();
+    await assert.rejects(
+      registry.read.getByHash([HASH_B]),
+      /HashNotFound/,
+    );
+  });
+
+  it("getByHash: devuelve datos aunque la publicación esté revocada", async () => {
     const registry = await deployRegistry();
     await registerDefault(registry, HASH_A);
     await registry.write.revoke([1n], { account: alice.account });
-    const [registered] = await registry.read.verifyByHash([HASH_A]);
-    assert.equal(registered, false);
+    const pub = await registry.read.getByHash([HASH_A]);
+    assert.equal(pub.isActive, false);
+    assert.equal(pub.contentHash, HASH_A);
+  });
+
+  // --- getByDoi ---
+
+  it("getByDoi: devuelve la publicación por DOI", async () => {
+    const registry = await deployRegistry();
+    await registry.write.register(
+      [makeRegisterParams(HASH_A, PublicationType.ARTICLE, {
+        title: "Artículo DOI",
+        doi:   "10.5678/articulo-doi",
+      })],
+      { account: alice.account },
+    );
+    const pub = await registry.read.getByDoi(["10.5678/articulo-doi"]);
+    assert.equal(pub.title, "Artículo DOI");
+    assert.equal(pub.doi, "10.5678/articulo-doi");
+    assert.equal(pub.pubType, PublicationType.ARTICLE);
+  });
+
+  it("getByDoi: revierte con DoiNotFound para DOI desconocido", async () => {
+    const registry = await deployRegistry();
+    await assert.rejects(
+      registry.read.getByDoi(["10.0000/no-existe"]),
+      /DoiNotFound/,
+    );
+  });
+
+  it("getByDoi: devuelve datos aunque la publicación esté revocada", async () => {
+    const registry = await deployRegistry();
+    await registry.write.register(
+      [makeRegisterParams(HASH_A, PublicationType.OTHER, { doi: "10.0001/revocada" })],
+      { account: alice.account },
+    );
+    await registry.write.revoke([1n], { account: alice.account });
+    const pub = await registry.read.getByDoi(["10.0001/revocada"]);
+    assert.equal(pub.isActive, false);
+    assert.equal(pub.doi, "10.0001/revocada");
   });
 
   // --- revoke ---
