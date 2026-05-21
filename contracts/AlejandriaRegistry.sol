@@ -50,6 +50,7 @@ contract AlejandriaRegistry {
 
     mapping(uint256 => Publication) private _publications;
     mapping(bytes32  => uint256)    private _hashToId;
+    mapping(bytes32  => uint256)    private _doiToId;   // keccak256(doi) => id
 
     // ─── Eventos ─────────────────────────────────────────────────────────────
 
@@ -74,6 +75,9 @@ contract AlejandriaRegistry {
     error PublicationNotFound(uint256 id);
     error PublicationInactive(uint256 id);
     error ContentHashAlreadyRegistered(bytes32 contentHash);
+    error DoiAlreadyRegistered(string doi);
+    error HashNotFound(bytes32 contentHash);
+    error DoiNotFound(string doi);
     error InvalidContentHash();
     error EmptyTitle();
     error ZeroAddress();
@@ -119,6 +123,13 @@ contract AlejandriaRegistry {
         if (_hashToId[p.contentHash] != 0)
             revert ContentHashAlreadyRegistered(p.contentHash);
 
+        bool hasDoi = bytes(p.doi).length > 0;
+        bytes32 doiKey;
+        if (hasDoi) {
+            doiKey = keccak256(bytes(p.doi));
+            if (_doiToId[doiKey] != 0) revert DoiAlreadyRegistered(p.doi);
+        }
+
         id = ++_count;
 
         _publications[id] = Publication({
@@ -137,6 +148,7 @@ contract AlejandriaRegistry {
         });
 
         _hashToId[p.contentHash] = id;
+        if (hasDoi) _doiToId[doiKey] = id;
 
         emit PublicationRegistered(id, msg.sender, p.contentHash, p.pubType);
     }
@@ -176,15 +188,24 @@ contract AlejandriaRegistry {
         return _publications[id];
     }
 
-    /// @notice Comprueba si un hash de contenido ya está registrado y en qué ID.
-    /// @return registered true si el hash pertenece a una publicación activa.
-    /// @return id         ID de la publicación (0 si no existe o está revocada).
-    function verifyByHash(bytes32 contentHash)
+    /// @notice Devuelve una publicación buscando por su hash de contenido (SHA-256).
+    function getByHash(bytes32 contentHash)
         external view
-        returns (bool registered, uint256 id)
+        returns (Publication memory)
     {
-        id = _hashToId[contentHash];
-        registered = id != 0 && _publications[id].isActive;
+        uint256 id = _hashToId[contentHash];
+        if (id == 0) revert HashNotFound(contentHash);
+        return _publications[id];
+    }
+
+    /// @notice Devuelve una publicación buscando por su DOI (u otro identificador externo).
+    function getByDoi(string calldata doi)
+        external view
+        returns (Publication memory)
+    {
+        uint256 id = _doiToId[keccak256(bytes(doi))];
+        if (id == 0) revert DoiNotFound(doi);
+        return _publications[id];
     }
 
     /// @notice Total de publicaciones registradas (incluyendo revocadas).
