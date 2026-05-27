@@ -1,57 +1,125 @@
-# Sample Hardhat 3 Beta Project (`node:test` and `viem`)
+# Alejandría — Contratos Inteligentes
 
-This project showcases a Hardhat 3 Beta project using the native Node.js test runner (`node:test`) and the `viem` library for Ethereum interactions.
+Contratos Solidity del repositorio académico descentralizado **Alejandría**. El contrato principal, `AlejandriaRegistry`, gestiona el registro inmutable de publicaciones académicas en la blockchain de Sepolia.
 
-To learn more about the Hardhat 3 Beta, please visit the [Getting Started guide](https://hardhat.org/docs/getting-started#getting-started-with-hardhat-3). To share your feedback, join our [Hardhat 3 Beta](https://hardhat.org/hardhat3-beta-telegram-group) Telegram group or [open an issue](https://github.com/NomicFoundation/hardhat/issues/new) in our GitHub issue tracker.
+## Stack
 
-## Project Overview
+| Tecnología | Versión | Rol |
+|---|---|---|
+| Hardhat | 3 (Beta) | Entorno de desarrollo y testing |
+| Solidity | 0.8.28 | Lenguaje de los contratos |
+| viem | 2 | Interacciones Ethereum en TypeScript |
+| Hardhat Ignition | — | Despliegue declarativo |
+| node:test | — | Test runner nativo de Node.js |
+| Hardhat Keystore | — | Gestión segura de claves privadas |
 
-This example project includes:
+## Contratos
 
-- A simple Hardhat configuration file.
-- Foundry-compatible Solidity unit tests.
-- TypeScript integration tests using [`node:test`](nodejs.org/api/test.html), the new Node.js native test runner, and [`viem`](https://viem.sh/).
-- Examples demonstrating how to connect to different types of networks, including locally simulating OP mainnet.
+### `AlejandriaRegistry.sol`
 
-## Usage
+Contrato principal. Registra, consulta y gestiona publicaciones académicas on-chain.
 
-### Running Tests
+**Tipos de publicación soportados:** `THESIS`, `TESINA`, `ARTICLE`, `JOURNAL`, `PROCEEDINGS`, `BOOK`, `OTHER`
 
-To run all the tests in the project, execute the following command:
+**Funciones principales:**
 
-```shell
-npx hardhat test
+| Función | Descripción |
+|---|---|
+| `register(RegisterParams)` | Registra una nueva publicación. Devuelve el ID asignado. |
+| `getPublication(uint256)` | Consulta una publicación por su ID. |
+| `getByHash(bytes32)` | Busca una publicación por su SHA-256. |
+| `getByDoi(string)` | Busca una publicación por DOI u otro identificador externo. |
+| `revoke(uint256)` | Desactiva una publicación (no la elimina del historial). |
+| `transferRegistration(uint256, address)` | Transfiere la gestión a otra dirección. |
+| `totalPublications()` | Devuelve el total de publicaciones registradas. |
+
+**Contrato desplegado:**
+
+| Red | Dirección |
+|---|---|
+| Sepolia Testnet | [`0xD54baC82fEDC77c1f74DDC4137A36398694F14CA`](https://sepolia.etherscan.io/address/0xD54baC82fEDC77c1f74DDC4137A36398694F14CA) |
+| Hardhat local | `chain-31337` (ver `ignition/deployments/`) |
+
+## Instalación
+
+```bash
+npm install
 ```
 
-You can also selectively run the Solidity or `node:test` tests:
+## Tests
 
-```shell
+```bash
+# Todos los tests (Solidity + Node.js)
+npx hardhat test
+
+# Solo tests Solidity (Foundry-compatible)
 npx hardhat test solidity
+
+# Solo tests TypeScript con node:test
 npx hardhat test nodejs
 ```
 
-### Make a deployment to Sepolia
+## Despliegue
 
-This project includes an example Ignition module to deploy the contract. You can deploy this module to a locally simulated chain or to Sepolia.
+### Red local
 
-To run the deployment to a local chain:
-
-```shell
-npx hardhat ignition deploy ignition/modules/Counter.ts
+```bash
+npx hardhat ignition deploy ignition/modules/AlejandriaRegistry.ts
 ```
 
-To run the deployment to Sepolia, you need an account with funds to send the transaction. The provided Hardhat configuration includes a Configuration Variable called `SEPOLIA_PRIVATE_KEY`, which you can use to set the private key of the account you want to use.
+### Sepolia
 
-You can set the `SEPOLIA_PRIVATE_KEY` variable using the `hardhat-keystore` plugin or by setting it as an environment variable.
+Primero configura la clave privada y la URL RPC con el plugin keystore:
 
-To set the `SEPOLIA_PRIVATE_KEY` config variable using `hardhat-keystore`:
-
-```shell
+```bash
 npx hardhat keystore set SEPOLIA_PRIVATE_KEY
+npx hardhat keystore set SEPOLIA_RPC_URL
 ```
 
-After setting the variable, you can run the deployment with the Sepolia network:
+Luego despliega:
 
-```shell
-npx hardhat ignition deploy --network sepolia ignition/modules/Counter.ts
+```bash
+npx hardhat ignition deploy --network sepolia ignition/modules/AlejandriaRegistry.ts
 ```
+
+## Configuración de redes
+
+El archivo `hardhat.config.ts` define las redes disponibles:
+
+| Red | Tipo | Descripción |
+|---|---|---|
+| `hardhatMainnet` | Simulada (EDR L1) | Fork local de mainnet |
+| `hardhatOp` | Simulada (EDR OP) | Fork local de Optimism |
+| `sepolia` | HTTP | Testnet pública de Ethereum |
+| `localhost` | HTTP | Nodo local en `127.0.0.1:8545` |
+
+## Variables de configuración
+
+Gestionadas por `hardhat-keystore` o como variables de entorno:
+
+| Variable | Descripción |
+|---|---|
+| `SEPOLIA_PRIVATE_KEY` | Clave privada de la cuenta desplegante |
+| `SEPOLIA_RPC_URL` | URL del nodo RPC de Sepolia |
+
+## Estructura del proyecto
+
+```
+contracts/
+├── AlejandriaRegistry.sol      # Contrato principal
+├── AlejandriaRegistry.t.sol    # Tests Solidity (Foundry)
+├── Counter.sol                  # Contrato de ejemplo del template
+└── Counter.t.sol
+ignition/modules/
+├── AlejandriaRegistry.ts        # Módulo de despliegue
+└── Counter.ts
+test/
+├── AlejandriaRegistry.ts        # Tests TypeScript (node:test + viem)
+└── Counter.ts
+scripts/
+└── send-op-tx.ts                # Script de ejemplo para transacciones OP
+```
+
+---
+
+> Red: Sepolia Testnet &nbsp;|&nbsp; Solidity: 0.8.28 &nbsp;|&nbsp; Estado: En desarrollo
