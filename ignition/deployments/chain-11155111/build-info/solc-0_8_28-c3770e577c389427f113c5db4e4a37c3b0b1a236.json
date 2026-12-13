@@ -1,0 +1,49 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_28-c3770e577c389427f113c5db4e4a37c3b0b1a236",
+  "solcVersion": "0.8.28",
+  "solcLongVersion": "0.8.28+commit.7893614a",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.4.4"
+  },
+  "userSourceNameMap": {
+    "contracts/AlejandriaRegistry.sol": "project/contracts/AlejandriaRegistry.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "cancun",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/AlejandriaRegistry.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\n\n/// @title Alejandria — Registro de Propiedad Intelectual Académica\n/// @notice Permite registrar, consultar y gestionar publicaciones académicas on-chain.\ncontract AlejandriaRegistry {\n\n    // ─── Tipos ───────────────────────────────────────────────────────────────\n\n    enum PublicationType {\n        THESIS,       // Tesis doctoral\n        TESINA,       // Tesina / tesis de licenciatura o maestría\n        ARTICLE,      // Artículo científico\n        JOURNAL,      // Número completo de revista\n        PROCEEDINGS,  // Actas de congreso\n        BOOK,         // Libro o capítulo de libro\n        OTHER         // Otro tipo de publicación\n    }\n\n    struct Publication {\n        uint256 id;\n        string  title;\n        string[] authorNames;\n        address[] authorAddresses;\n        PublicationType pubType;\n        uint256 registrationDate;\n        bytes32 contentHash;   // SHA-256 del documento\n        string  institution;\n        string  doi;           // DOI, ISBN u otro identificador externo\n        string  ipfsHash;      // CID en IPFS para acceso descentralizado\n        address registrant;\n        bool    isActive;\n    }\n\n    struct RegisterParams {\n        string title;\n        string[] authorNames;\n        address[] authorAddresses;\n        PublicationType pubType;\n        bytes32 contentHash;\n        string institution;\n        string doi;\n        string ipfsHash;\n    }\n\n    // ─── Estado ───────────────────────────────────────────────────────────────\n\n    address public admin;\n    uint256 private _count;\n\n    mapping(uint256 => Publication) private _publications;\n    mapping(bytes32  => uint256)    private _hashToId;\n    mapping(bytes32  => uint256)    private _doiToId;   // keccak256(doi) => id\n\n    // ─── Eventos ─────────────────────────────────────────────────────────────\n\n    event PublicationRegistered(\n        uint256 indexed id,\n        address indexed registrant,\n        bytes32 indexed contentHash,\n        PublicationType pubType\n    );\n    event PublicationUpdated(uint256 indexed id, address indexed updater);\n    event PublicationRevoked(uint256 indexed id, address indexed revoker);\n    event RegistrationTransferred(\n        uint256 indexed id,\n        address indexed from,\n        address indexed to\n    );\n    event AdminTransferred(address indexed from, address indexed to);\n\n    // ─── Errores ─────────────────────────────────────────────────────────────\n\n    error NotAuthorized();\n    error PublicationNotFound(uint256 id);\n    error PublicationInactive(uint256 id);\n    error ContentHashAlreadyRegistered(bytes32 contentHash);\n    error DoiAlreadyRegistered(string doi);\n    error HashNotFound(bytes32 contentHash);\n    error DoiNotFound(string doi);\n    error InvalidContentHash();\n    error EmptyTitle();\n    error ZeroAddress();\n\n    // ─── Modificadores ────────────────────────────────────────────────────────\n\n    modifier onlyAdmin() {\n        if (msg.sender != admin) revert NotAuthorized();\n        _;\n    }\n\n    modifier onlyRegistrantOrAdmin(uint256 id) {\n        Publication storage pub = _publications[id];\n        if (pub.registrant != msg.sender && msg.sender != admin)\n            revert NotAuthorized();\n        _;\n    }\n\n    modifier exists(uint256 id) {\n        if (id == 0 || id > _count) revert PublicationNotFound(id);\n        _;\n    }\n\n    modifier active(uint256 id) {\n        if (!_publications[id].isActive) revert PublicationInactive(id);\n        _;\n    }\n\n    // ─── Constructor ─────────────────────────────────────────────────────────\n\n    constructor() {\n        admin = msg.sender;\n    }\n\n    // ─── Escritura ────────────────────────────────────────────────────────────\n\n    /// @notice Registra una nueva publicación académica.\n    /// @param p Parámetros de la publicación; p.contentHash debe ser el SHA-256 del documento.\n    /// @return id Identificador único asignado a la publicación.\n    function register(RegisterParams memory p) external returns (uint256 id) {\n        if (bytes(p.title).length == 0)  revert EmptyTitle();\n        if (p.contentHash == bytes32(0)) revert InvalidContentHash();\n        if (_hashToId[p.contentHash] != 0)\n            revert ContentHashAlreadyRegistered(p.contentHash);\n\n        bool hasDoi = bytes(p.doi).length > 0;\n        bytes32 doiKey;\n        if (hasDoi) {\n            doiKey = keccak256(bytes(p.doi));\n            if (_doiToId[doiKey] != 0) revert DoiAlreadyRegistered(p.doi);\n        }\n\n        id = ++_count;\n\n        _publications[id] = Publication({\n            id:               id,\n            title:            p.title,\n            authorNames:      p.authorNames,\n            authorAddresses:  p.authorAddresses,\n            pubType:          p.pubType,\n            registrationDate: block.timestamp,\n            contentHash:      p.contentHash,\n            institution:      p.institution,\n            doi:              p.doi,\n            ipfsHash:         p.ipfsHash,\n            registrant:       msg.sender,\n            isActive:         true\n        });\n\n        _hashToId[p.contentHash] = id;\n        if (hasDoi) _doiToId[doiKey] = id;\n\n        emit PublicationRegistered(id, msg.sender, p.contentHash, p.pubType);\n    }\n\n    /// @notice Desactiva una publicación (no la elimina; preserva el historial).\n    function revoke(uint256 id)\n        external exists(id) active(id) onlyRegistrantOrAdmin(id)\n    {\n        _publications[id].isActive = false;\n        emit PublicationRevoked(id, msg.sender);\n    }\n\n    /// @notice Transfiere el derecho de gestión de la publicación a otra dirección.\n    function transferRegistration(uint256 id, address newRegistrant)\n        external exists(id) active(id) onlyRegistrantOrAdmin(id)\n    {\n        if (newRegistrant == address(0)) revert ZeroAddress();\n        address old = _publications[id].registrant;\n        _publications[id].registrant = newRegistrant;\n        emit RegistrationTransferred(id, old, newRegistrant);\n    }\n\n    /// @notice Transfiere el rol de administrador del contrato.\n    function transferAdmin(address newAdmin) external onlyAdmin {\n        if (newAdmin == address(0)) revert ZeroAddress();\n        emit AdminTransferred(admin, newAdmin);\n        admin = newAdmin;\n    }\n\n    // ─── Consultas ────────────────────────────────────────────────────────────\n\n    /// @notice Devuelve todos los datos de una publicación por su ID.\n    function getPublication(uint256 id)\n        external view exists(id)\n        returns (Publication memory)\n    {\n        return _publications[id];\n    }\n\n    /// @notice Devuelve una publicación buscando por su hash de contenido (SHA-256).\n    function getByHash(bytes32 contentHash)\n        external view\n        returns (Publication memory)\n    {\n        uint256 id = _hashToId[contentHash];\n        if (id == 0) revert HashNotFound(contentHash);\n        return _publications[id];\n    }\n\n    /// @notice Devuelve una publicación buscando por su DOI (u otro identificador externo).\n    function getByDoi(string calldata doi)\n        external view\n        returns (Publication memory)\n    {\n        uint256 id = _doiToId[keccak256(bytes(doi))];\n        if (id == 0) revert DoiNotFound(doi);\n        return _publications[id];\n    }\n\n    /// @notice Total de publicaciones registradas (incluyendo revocadas).\n    function totalPublications() external view returns (uint256) {\n        return _count;\n    }\n}\n"
+      }
+    }
+  }
+}
