@@ -30,4 +30,4 @@
 # Snapshot cheatcodes output
 /snapshots
 
-/ignition
+/ignition/deployments/chain-31337
