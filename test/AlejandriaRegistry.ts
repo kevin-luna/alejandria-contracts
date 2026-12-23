@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { network } from "hardhat";
-import { keccak256, sha256, toBytes, zeroAddress, zeroHash } from "viem";
+import { keccak256, parseEventLogs, sha256, toBytes, zeroAddress, zeroHash } from "viem";
 
 const HASH_A = keccak256(toBytes("documento-tesis-alice"));
 const HASH_B = keccak256(toBytes("documento-articulo-bob"));
@@ -705,7 +705,7 @@ describe("AlejandriaRegistry", async function () {
         await assert.rejects(
           registry.simulate.register(
             [makeRegisterParams(HASH_B, PublicationType.OTHER, { ipfsHash: CID_A })],
-            { account: alice.account },
+            { account: alice.account.address },
           ),
           /CidAlreadyRegistered/,
         );
@@ -739,6 +739,342 @@ describe("AlejandriaRegistry", async function () {
         await register(registry, HASH_A, { ipfsHash: CID_A });
         await register(registry, HASH_B, { ipfsHash: CID_A.toUpperCase() });
         assert.equal(await registry.read.totalPublications(), 2n);
+      });
+    });
+  });
+  // ===========================================================================
+  // Propuesta ZOMBIES — 1. register
+  // ===========================================================================
+
+  describe("Propuesta ZOMBIES: register", () => {
+    type Registry = Awaited<ReturnType<typeof deployRegistry>>;
+    type Params = ReturnType<typeof makeRegisterParams>;
+    type Wallet = typeof alice;
+
+    const HASH_MIN = `0x${"00".repeat(31)}01` as const;
+    const HASH_MAX = `0x${"ff".repeat(32)}` as const;
+    const sameAddress = (a: string, b: string) => assert.equal(a.toLowerCase(), b.toLowerCase());
+
+    async function send(registry: Registry, params: Params, sender: Wallet = alice) {
+      const publicClient = await viem.getPublicClient();
+      const txHash = await registry.write.register([params], { account: sender.account });
+      return publicClient.waitForTransactionReceipt({ hash: txHash });
+    }
+
+    function params(
+      hash: `0x${string}`,
+      overrides: Parameters<typeof makeRegisterParams>[2] = {},
+      pubType: PubType = PublicationType.OTHER,
+    ) {
+      return makeRegisterParams(hash, pubType, overrides);
+    }
+
+    describe("Zero", () => {
+      it("se puede registrar solo con título y hash", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { institution: "" }));
+        const pub = await registry.read.getPublication([1n]);
+        assert.deepEqual(pub.authorNames, []);
+        assert.deepEqual(pub.authorAddresses, []);
+        assert.equal(pub.institution, "");
+        assert.equal(pub.doi, "");
+        assert.equal(pub.ipfsHash, "");
+        sameAddress(pub.registrant, alice.account.address);
+      });
+
+      it("sin autores: la lectura devuelve arreglos vacíos", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A));
+        const pub = await registry.read.getPublication([1n]);
+        assert.deepEqual(pub.authorNames, []);
+        assert.deepEqual(pub.authorAddresses, []);
+      });
+
+      it("un autor sin wallet se guarda con address(0)", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, {
+          authorNames: ["AUTOR SIN WALLET"],
+          authorAddresses: [zeroAddress],
+        }));
+        const pub = await registry.read.getPublication([1n]);
+        assert.equal(pub.authorNames[0], "AUTOR SIN WALLET");
+        assert.equal(pub.authorAddresses[0], zeroAddress);
+      });
+
+      it("institución vacía se acepta", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { institution: "" }));
+        assert.equal((await registry.read.getPublication([1n])).institution, "");
+      });
+    });
+
+    describe("One", () => {
+      it("el registrant es msg.sender aunque el autor sea otra cuenta", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, {
+          authorNames: ["BOB"],
+          authorAddresses: [bob.account.address],
+        }), alice);
+        const pub = await registry.read.getPublication([1n]);
+        sameAddress(pub.registrant, alice.account.address);
+        sameAddress(pub.authorAddresses[0], bob.account.address);
+      });
+
+      it("registrationDate es el timestamp del bloque de la transacción", async () => {
+        const registry = await deployRegistry();
+        const publicClient = await viem.getPublicClient();
+        const receipt = await send(registry, params(HASH_A));
+        const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+        assert.equal((await registry.read.getPublication([1n])).registrationDate, block.timestamp);
+      });
+
+      it("el id de simulate.register, el del evento y el de getPublication coinciden", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_B)); // para que el id esperado no sea 1
+
+        const p = params(HASH_A, { title: "SIMULADO" });
+        const { result: simulatedId } = await registry.simulate.register([p], { account: alice.account.address });
+        const receipt = await send(registry, p);
+        const [event] = parseEventLogs({
+          abi: registry.abi,
+          logs: receipt.logs,
+          eventName: "PublicationRegistered",
+        });
+
+        assert.equal(simulatedId, 2n);
+        assert.equal(event.args.id, simulatedId);
+        assert.equal((await registry.read.getPublication([simulatedId])).title, "SIMULADO");
+      });
+    });
+
+    describe("Many", () => {
+      it("3 autores (uno sin wallet) se guardan completos y en orden", async () => {
+        const registry = await deployRegistry();
+        const authorNames = ["ALICE", "SIN WALLET", "BOB"];
+        const authorAddresses = [alice.account.address, zeroAddress, bob.account.address];
+        await send(registry, params(HASH_A, { authorNames, authorAddresses }));
+
+        const pub = await registry.read.getPublication([1n]);
+        assert.deepEqual(pub.authorNames, authorNames);
+        assert.deepEqual(
+          pub.authorAddresses.map((a) => a.toLowerCase()),
+          authorAddresses.map((a) => a.toLowerCase()),
+        );
+      });
+
+      it("el N-ésimo registro emite un solo PublicationRegistered con id N", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A));
+        await send(registry, params(HASH_B));
+        const receipt = await send(registry, params(HASH_C));
+
+        const events = parseEventLogs({
+          abi: registry.abi,
+          logs: receipt.logs,
+          eventName: "PublicationRegistered",
+        });
+        assert.equal(receipt.logs.length, 1);
+        assert.equal(events.length, 1);
+        assert.equal(events[0].args.id, 3n);
+        assert.equal(events[0].args.contentHash, HASH_C);
+      });
+
+      it("registros intercalados de alice y bob conservan sus datos", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { title: "DE ALICE 1", doi: DOI_A }), alice);
+        await send(registry, params(HASH_B, { title: "DE BOB", doi: DOI_B }), bob);
+        await send(registry, params(HASH_C, { title: "DE ALICE 2" }), alice);
+
+        const expected = [
+          { title: "DE ALICE 1", who: alice },
+          { title: "DE BOB", who: bob },
+          { title: "DE ALICE 2", who: alice },
+        ];
+        for (const [i, e] of expected.entries()) {
+          const pub = await registry.read.getPublication([BigInt(i + 1)]);
+          assert.equal(pub.title, e.title);
+          sameAddress(pub.registrant, e.who.account.address);
+        }
+      });
+    });
+
+    describe("Boundaries", () => {
+      it("primer y último valor del enum (THESIS=0, OTHER=6)", async () => {
+        const registry = await deployRegistry();
+        const r1 = await send(registry, params(HASH_A, {}, PublicationType.THESIS));
+        const r2 = await send(registry, params(HASH_B, {}, PublicationType.OTHER));
+
+        const [e1] = parseEventLogs({ abi: registry.abi, logs: r1.logs, eventName: "PublicationRegistered" });
+        const [e2] = parseEventLogs({ abi: registry.abi, logs: r2.logs, eventName: "PublicationRegistered" });
+        assert.equal(e1.args.pubType, PublicationType.THESIS);
+        assert.equal(e2.args.pubType, PublicationType.OTHER);
+        assert.equal((await registry.read.getPublication([1n])).pubType, 0);
+        assert.equal((await registry.read.getPublication([2n])).pubType, 6);
+      });
+
+      it("pubType fuera de rango (7) revierte y el contador no cambia", async () => {
+        const registry = await deployRegistry();
+        await assert.rejects(
+          registry.write.register(
+            [{ ...params(HASH_A), pubType: 7 as PubType }],
+            { account: alice.account },
+          ),
+        );
+        assert.equal(await registry.read.totalPublications(), 0n);
+      });
+
+      it("acepta el hash distinto de cero más chico y el más grande", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_MIN));
+        await send(registry, params(HASH_MAX));
+        assert.equal((await registry.read.getByHash([HASH_MIN])).id, 1n);
+        assert.equal((await registry.read.getByHash([HASH_MAX])).id, 2n);
+      });
+
+      it("título de 1 byte se acepta (el frontend exige 3, el contrato no)", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { title: "A" }));
+        assert.equal((await registry.read.getPublication([1n])).title, "A");
+      });
+
+      it("título solo con espacios se acepta (validarlo le corresponde al frontend)", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { title: " " }));
+        assert.equal((await registry.read.getPublication([1n])).title, " ");
+      });
+
+      it("strings largos (~2 KB) se leen idénticos", async () => {
+        const registry = await deployRegistry();
+        const long = {
+          title: "t".repeat(2048),
+          institution: "i".repeat(2048),
+          doi: "d".repeat(2048),
+          ipfsHash: "c".repeat(2048),
+        };
+        await send(registry, params(HASH_A, long));
+        const pub = await registry.read.getPublication([1n]);
+        assert.equal(pub.title, long.title);
+        assert.equal(pub.institution, long.institution);
+        assert.equal(pub.doi, long.doi);
+        assert.equal(pub.ipfsHash, long.ipfsHash);
+        assert.equal((await registry.read.getByDoi([long.doi])).id, 1n);
+      });
+
+      it("Unicode (acentos, ñ, CJK, emoji) se lee idéntico", async () => {
+        const registry = await deployRegistry();
+        const unicode = {
+          title: "Teoría de la información: niño, 量子, 📚",
+          institution: "Universidad Autónoma — Ñuñoa",
+          authorNames: ["José Ñúñez 李"],
+          authorAddresses: [zeroAddress] as `0x${string}`[],
+        };
+        await send(registry, params(HASH_A, unicode));
+        const pub = await registry.read.getPublication([1n]);
+        assert.equal(pub.title, unicode.title);
+        assert.equal(pub.institution, unicode.institution);
+        assert.equal(pub.authorNames[0], unicode.authorNames[0]);
+      });
+    });
+
+    describe("Interface", () => {
+      it("hash y DOI duplicados: gana ContentHashAlreadyRegistered", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: DOI_A }));
+        await assert.rejects(send(registry, params(HASH_A, { doi: DOI_A })), /ContentHashAlreadyRegistered/);
+      });
+
+      it("título vacío y hash cero: gana EmptyTitle", async () => {
+        const registry = await deployRegistry();
+        await assert.rejects(send(registry, params(zeroHash, { title: "" })), /EmptyTitle/);
+      });
+
+      it("hash cero y DOI duplicado: gana InvalidContentHash", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: DOI_A }));
+        await assert.rejects(send(registry, params(zeroHash, { doi: DOI_A })), /InvalidContentHash/);
+      });
+
+      it("simulate.register revierte con el mismo error personalizado que la transacción", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: DOI_A }));
+
+        const cases: [Params, RegExp][] = [
+          [params(HASH_B, { title: "" }), /EmptyTitle/],
+          [params(zeroHash), /InvalidContentHash/],
+          [params(HASH_A), /ContentHashAlreadyRegistered/],
+          [params(HASH_B, { doi: DOI_A }), /DoiAlreadyRegistered/],
+        ];
+        for (const [p, error] of cases) {
+          await assert.rejects(registry.simulate.register([p], { account: alice.account.address }), error);
+          await assert.rejects(registry.write.register([p], { account: alice.account }), error);
+        }
+        assert.equal(await registry.read.totalPublications(), 1n);
+      });
+    });
+
+    describe("Exceptions", () => {
+      it("DOI duplicado desde otra cuenta revierte y el DOI sigue apuntando al original", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: DOI_A }), alice);
+        await assert.rejects(send(registry, params(HASH_B, { doi: DOI_A }), bob), /DoiAlreadyRegistered/);
+        const pub = await registry.read.getByDoi([DOI_A]);
+        assert.equal(pub.contentHash, HASH_A);
+        sameAddress(pub.registrant, alice.account.address);
+      });
+
+      it("dos cuentas revisan con getByHash y registran el mismo hash: la segunda falla", async () => {
+        const registry = await deployRegistry();
+        await assert.rejects(registry.read.getByHash([HASH_A]), /HashNotFound/); // alice revisa
+        await assert.rejects(registry.read.getByHash([HASH_A]), /HashNotFound/); // bob revisa
+        await send(registry, params(HASH_A), alice);
+        await assert.rejects(send(registry, params(HASH_A), bob), /ContentHashAlreadyRegistered/);
+        sameAddress((await registry.read.getByHash([HASH_A])).registrant, alice.account.address);
+      });
+    });
+
+    describe("Identificadores externos (el contrato no normaliza)", () => {
+      it("no normaliza mayúsculas del DOI", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: "10.1234/ABC" }));
+        await send(registry, params(HASH_B, { doi: "10.1234/abc" }));
+        assert.equal((await registry.read.getByDoi(["10.1234/ABC"])).id, 1n);
+        assert.equal((await registry.read.getByDoi(["10.1234/abc"])).id, 2n);
+      });
+
+      it("DOI en forma de URL y en forma simple son distintos", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: "https://doi.org/10.1234/x" }));
+        await send(registry, params(HASH_B, { doi: "10.1234/x" }));
+        assert.equal((await registry.read.getByDoi(["https://doi.org/10.1234/x"])).id, 1n);
+        assert.equal((await registry.read.getByDoi(["10.1234/x"])).id, 2n);
+      });
+
+      it("no recorta espacios del DOI", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: " 10.1234/x " }));
+        await send(registry, params(HASH_B, { doi: "10.1234/x" }));
+        assert.equal((await registry.read.getByDoi([" 10.1234/x "])).id, 1n);
+        assert.equal((await registry.read.getByDoi(["10.1234/x"])).id, 2n);
+      });
+
+      it("un DOI de solo un espacio se indexa y bloquea el siguiente", async () => {
+        const registry = await deployRegistry();
+        await send(registry, params(HASH_A, { doi: " " }));
+        await assert.rejects(send(registry, params(HASH_B, { doi: " " })), /DoiAlreadyRegistered/);
+        assert.equal((await registry.read.getByDoi([" "])).id, 1n);
+      });
+
+      it("Unicode NFC y NFD son DOI distintos", async () => {
+        const registry = await deployRegistry();
+        const nfc = "10.1234/teor\u00eda";   // "í" precompuesta
+        const nfd = "10.1234/teori\u0301a";  // "i" + acento combinado
+        assert.equal(nfc.normalize("NFC"), nfd.normalize("NFC")); // se ven iguales
+
+        await send(registry, params(HASH_A, { doi: nfc }));
+        await assert.rejects(registry.read.getByDoi([nfd]), /DoiNotFound/);
+        await send(registry, params(HASH_B, { doi: nfd }));
+        assert.equal((await registry.read.getByDoi([nfc])).id, 1n);
+        assert.equal((await registry.read.getByDoi([nfd])).id, 2n);
       });
     });
   });

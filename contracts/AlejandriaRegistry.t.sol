@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {AlejandriaRegistry} from "./AlejandriaRegistry.sol";
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 
 contract AlejandriaRegistryTest is Test {
 
@@ -652,7 +652,410 @@ contract AlejandriaRegistryTest is Test {
         assertEq(registry.totalPublications(), 2);
     }
 
+    // =========================================================================
+    // Propuesta ZOMBIES — 1. register
+    // =========================================================================
+
+    // --- register: Zero ---
+
+    function test_Register_OnlyTitleAndHash_Succeeds() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.institution = "";
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.authorNames.length, 0);
+        assertEq(pub.authorAddresses.length, 0);
+        assertEq(pub.institution, "");
+        assertEq(pub.doi, "");
+        assertEq(pub.ipfsHash, "");
+        assertEq(pub.registrant, alice);
+    }
+
+    function test_Register_NoAuthors_StoresEmptyArrays() public {
+        vm.prank(alice);
+        uint256 id = registry.register(_params(HASH_A));
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.authorNames.length, 0);
+        assertEq(pub.authorAddresses.length, 0);
+    }
+
+    function test_Register_AuthorWithoutWallet_StoresZeroAddress() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.authorNames = new string[](1);
+        p.authorNames[0] = "AUTOR SIN WALLET";
+        p.authorAddresses = new address[](1);
+        p.authorAddresses[0] = address(0);
+
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.authorNames[0], "AUTOR SIN WALLET");
+        assertEq(pub.authorAddresses[0], address(0));
+    }
+
+    function test_Register_EmptyInstitution_Succeeds() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.institution = "";
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+        assertEq(registry.getPublication(id).institution, "");
+    }
+
+    // --- register: One ---
+
+    function test_Register_RegistrantIsSenderNotAuthor() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.authorNames = new string[](1);
+        p.authorNames[0] = "BOB";
+        p.authorAddresses = new address[](1);
+        p.authorAddresses[0] = bob;
+
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.registrant, alice);
+        assertEq(pub.authorAddresses[0], bob);
+    }
+
+    function test_Register_RegistrationDateIsBlockTimestamp() public {
+        vm.warp(1_800_000_000);
+        vm.prank(alice);
+        uint256 id = _registerDefault(HASH_A);
+        assertEq(registry.getPublication(id).registrationDate, 1_800_000_000);
+    }
+
+    // --- register: Many ---
+
+    function test_Register_ManyAuthors_StoredInOrder() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.authorNames = new string[](3);
+        p.authorNames[0] = "ALICE";
+        p.authorNames[1] = "SIN WALLET";
+        p.authorNames[2] = "BOB";
+        p.authorAddresses = new address[](3);
+        p.authorAddresses[0] = alice;
+        p.authorAddresses[1] = address(0);
+        p.authorAddresses[2] = bob;
+
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.authorNames.length, 3);
+        assertEq(pub.authorAddresses.length, 3);
+        for (uint256 i = 0; i < 3; i++) {
+            assertEq(pub.authorNames[i], p.authorNames[i]);
+            assertEq(pub.authorAddresses[i], p.authorAddresses[i]);
+        }
+    }
+
+    function test_Register_NthRegistration_EmitsSingleEventWithIdN() public {
+        vm.startPrank(alice);
+        _registerDefault(HASH_A);
+        _registerDefault(HASH_B);
+
+        vm.recordLogs();
+        uint256 id = _registerDefault(keccak256("tercer-doc"));
+        vm.stopPrank();
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(id, 3);
+        assertEq(logs.length, 1);
+        assertEq(logs[0].emitter, address(registry));
+        assertEq(logs[0].topics[0], AlejandriaRegistry.PublicationRegistered.selector);
+        assertEq(logs[0].topics[1], bytes32(uint256(3)));                 // id
+        assertEq(logs[0].topics[2], bytes32(uint256(uint160(alice))));    // registrant
+        assertEq(logs[0].topics[3], keccak256("tercer-doc"));             // contentHash
+    }
+
+    function test_Register_InterleavedAccounts_KeepOwnData() public {
+        vm.prank(alice);
+        _register(HASH_A, "DE ALICE 1", DOI_A, "");
+        vm.prank(bob);
+        _register(HASH_B, "DE BOB", DOI_B, "");
+        vm.prank(alice);
+        _register(keccak256("tercer-doc"), "DE ALICE 2", "", "");
+
+        assertEq(registry.getPublication(1).registrant, alice);
+        assertEq(registry.getPublication(1).title, "DE ALICE 1");
+        assertEq(registry.getPublication(2).registrant, bob);
+        assertEq(registry.getPublication(2).title, "DE BOB");
+        assertEq(registry.getPublication(3).registrant, alice);
+        assertEq(registry.getPublication(3).title, "DE ALICE 2");
+    }
+
+    // --- register: Boundaries ---
+
+    function test_Register_FirstAndLastPubType() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.pubType = AlejandriaRegistry.PublicationType.THESIS;
+        vm.expectEmit(true, true, true, true);
+        emit AlejandriaRegistry.PublicationRegistered(
+            1, alice, HASH_A, AlejandriaRegistry.PublicationType.THESIS
+        );
+        vm.prank(alice);
+        registry.register(p);
+
+        p = _params(HASH_B);
+        p.pubType = AlejandriaRegistry.PublicationType.OTHER;
+        vm.expectEmit(true, true, true, true);
+        emit AlejandriaRegistry.PublicationRegistered(
+            2, alice, HASH_B, AlejandriaRegistry.PublicationType.OTHER
+        );
+        vm.prank(alice);
+        registry.register(p);
+
+        assertEq(uint8(registry.getPublication(1).pubType), 0);
+        assertEq(uint8(registry.getPublication(2).pubType), 6);
+    }
+
+    /// Copia de RegisterParams con pubType como uint8, para poder codificar
+    /// un valor fuera del rango del enum (no se puede con el tipo real).
+    struct RawRegisterParams {
+        string title;
+        string[] authorNames;
+        address[] authorAddresses;
+        uint8 pubType;
+        bytes32 contentHash;
+        string institution;
+        string doi;
+        string ipfsHash;
+    }
+
+    function test_RevertWhen_PubTypeOutOfRange() public {
+        RawRegisterParams memory raw = RawRegisterParams({
+            title: "Titulo", authorNames: emptyNames, authorAddresses: emptyAddrs,
+            pubType: 7, contentHash: HASH_A, institution: "", doi: "", ipfsHash: ""
+        });
+        vm.prank(alice);
+        (bool ok, ) = address(registry).call(
+            abi.encodeWithSelector(AlejandriaRegistry.register.selector, raw)
+        );
+        assertFalse(ok);
+        assertEq(registry.totalPublications(), 0);
+
+        raw.pubType = 6; // control: el último valor válido sí pasa
+        vm.prank(alice);
+        (ok, ) = address(registry).call(
+            abi.encodeWithSelector(AlejandriaRegistry.register.selector, raw)
+        );
+        assertTrue(ok);
+        assertEq(registry.totalPublications(), 1);
+    }
+
+    function test_Register_MinAndMaxNonZeroHash_Accepted() public {
+        bytes32 minHash = bytes32(uint256(1));
+        bytes32 maxHash = bytes32(type(uint256).max);
+        vm.startPrank(alice);
+        _registerDefault(minHash);
+        _registerDefault(maxHash);
+        vm.stopPrank();
+        assertEq(registry.getByHash(minHash).id, 1);
+        assertEq(registry.getByHash(maxHash).id, 2);
+    }
+
+    function test_Register_SingleByteTitle_Succeeds() public {
+        vm.prank(alice);
+        uint256 id = _register(HASH_A, "A", "", "");
+        assertEq(registry.getPublication(id).title, "A");
+    }
+
+    /// El contrato solo rechaza el título vacío; validar espacios le corresponde al frontend.
+    function test_Register_WhitespaceTitle_IsAccepted() public {
+        vm.prank(alice);
+        uint256 id = _register(HASH_A, " ", "", "");
+        assertEq(registry.getPublication(id).title, " ");
+    }
+
+    function test_Register_LongStrings_RoundTrip() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.title = _repeat("t", 2048);
+        p.institution = _repeat("i", 2048);
+        p.doi = _repeat("d", 2048);
+        p.ipfsHash = _repeat("c", 2048);
+
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.title, p.title);
+        assertEq(pub.institution, p.institution);
+        assertEq(pub.doi, p.doi);
+        assertEq(pub.ipfsHash, p.ipfsHash);
+        assertEq(registry.getByDoi(p.doi).id, id);
+    }
+
+    function test_Register_Unicode_RoundTrip() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.title = unicode"Teoría de la información: niño, 量子, 📚";
+        p.institution = unicode"Universidad Autónoma — Ñuñoa";
+        p.authorNames = new string[](1);
+        p.authorNames[0] = unicode"José Ñúñez 李";
+        p.authorAddresses = new address[](1);
+
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.title, p.title);
+        assertEq(pub.institution, p.institution);
+        assertEq(pub.authorNames[0], p.authorNames[0]);
+    }
+
+    function testFuzz_Register_AnyNonZeroHash(bytes32 h) public {
+        vm.assume(h != bytes32(0));
+        vm.prank(alice);
+        _registerDefault(h);
+        assertEq(registry.getByHash(h).id, 1);
+    }
+
+    function testFuzz_Register_RoundTripStrings(
+        string memory title,
+        string memory doi,
+        string memory cid
+    ) public {
+        vm.assume(bytes(title).length > 0);
+        vm.prank(alice);
+        uint256 id = _register(HASH_A, title, doi, cid);
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.title, title);
+        assertEq(pub.doi, doi);
+        assertEq(pub.ipfsHash, cid);
+    }
+
+    // --- register: Interface (prioridad de errores) ---
+
+    function test_Register_DuplicateHashAndDoi_RevertsWithHashError() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", DOI_A, "");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _register(HASH_A, "Copia", DOI_A, "");
+        vm.stopPrank();
+    }
+
+    function test_Register_EmptyTitleAndZeroHash_RevertsWithEmptyTitle() public {
+        vm.prank(alice);
+        vm.expectRevert(AlejandriaRegistry.EmptyTitle.selector);
+        _register(bytes32(0), "", "", "");
+    }
+
+    function test_Register_ZeroHashAndDuplicateDoi_RevertsWithInvalidHash() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", DOI_A, "");
+        vm.expectRevert(AlejandriaRegistry.InvalidContentHash.selector);
+        _register(bytes32(0), "Copia", DOI_A, "");
+        vm.stopPrank();
+    }
+
+    // --- register: Exceptions ---
+
+    function test_RevertWhen_DoiAlreadyRegisteredByAnotherAccount() public {
+        vm.prank(alice);
+        _register(HASH_A, "Original", DOI_A, "");
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.DoiAlreadyRegistered.selector, DOI_A)
+        );
+        _register(HASH_B, "Copia", DOI_A, "");
+        assertEq(registry.getByDoi(DOI_A).contentHash, HASH_A);
+        assertEq(registry.getByDoi(DOI_A).registrant, alice);
+    }
+
+    /// Flujo del frontend: ambos revisan con getByHash antes de registrar.
+    function test_RevertWhen_TwoAccountsCheckThenRegisterSameHash() public {
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.HashNotFound.selector, HASH_A));
+        registry.getByHash(HASH_A);
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.HashNotFound.selector, HASH_A));
+        registry.getByHash(HASH_A);
+
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _registerDefault(HASH_A);
+        assertEq(registry.getByHash(HASH_A).registrant, alice);
+    }
+
+    // --- register: identificadores externos (el contrato no normaliza) ---
+
+    function test_Register_DoesNotNormalizeDoiCase() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Mayusculas", "10.1234/ABC", "");
+        _register(HASH_B, "Minusculas", "10.1234/abc", "");
+        vm.stopPrank();
+        assertEq(registry.getByDoi("10.1234/ABC").id, 1);
+        assertEq(registry.getByDoi("10.1234/abc").id, 2);
+    }
+
+    function test_Register_DoiUrlAndPlainForm_AreDistinct() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "URL", "https://doi.org/10.1234/x", "");
+        _register(HASH_B, "Simple", "10.1234/x", "");
+        vm.stopPrank();
+        assertEq(registry.getByDoi("https://doi.org/10.1234/x").id, 1);
+        assertEq(registry.getByDoi("10.1234/x").id, 2);
+    }
+
+    function test_Register_DoesNotTrimDoi() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Con espacios", " 10.1234/x ", "");
+        _register(HASH_B, "Sin espacios", "10.1234/x", "");
+        vm.stopPrank();
+        assertEq(registry.getByDoi(" 10.1234/x ").id, 1);
+        assertEq(registry.getByDoi("10.1234/x").id, 2);
+    }
+
+    function test_Register_WhitespaceDoi_IsIndexed() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Doi espacio", " ", "");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.DoiAlreadyRegistered.selector, " ")
+        );
+        _register(HASH_B, "Doi espacio 2", " ", "");
+        vm.stopPrank();
+        assertEq(registry.getByDoi(" ").id, 1);
+    }
+
+    function test_Register_UnicodeNfcAndNfdDoi_AreDistinct() public {
+        // "í" en NFC = U+00ED (c3 ad); en NFD = "i" + U+0301 (cc 81)
+        string memory nfc = string(abi.encodePacked("10.1234/teor", hex"c3ad", "a"));
+        string memory nfd = string(abi.encodePacked("10.1234/teori", hex"cc81", "a"));
+
+        vm.prank(alice);
+        _register(HASH_A, "NFC", nfc, "");
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.DoiNotFound.selector, nfd));
+        registry.getByDoi(nfd);
+
+        vm.prank(alice);
+        _register(HASH_B, "NFD", nfd, "");
+        assertEq(registry.getByDoi(nfc).id, 1);
+        assertEq(registry.getByDoi(nfd).id, 2);
+    }
+
     // --- helpers ---
+
+    function _params(bytes32 hash) internal view returns (AlejandriaRegistry.RegisterParams memory) {
+        return AlejandriaRegistry.RegisterParams({
+            title:           "Publicacion de prueba",
+            authorNames:     emptyNames,
+            authorAddresses: emptyAddrs,
+            pubType:         AlejandriaRegistry.PublicationType.OTHER,
+            contentHash:     hash,
+            institution:     "Universidad de prueba",
+            doi:             "",
+            ipfsHash:        ""
+        });
+    }
+
+    function _repeat(string memory ch, uint256 n) internal pure returns (string memory) {
+        bytes memory out = new bytes(n);
+        bytes1 c = bytes(ch)[0];
+        for (uint256 i = 0; i < n; i++) out[i] = c;
+        return string(out);
+    }
 
     function _register(bytes32 hash, string memory title, string memory doi, string memory cid)
         internal returns (uint256)
