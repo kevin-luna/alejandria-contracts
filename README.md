@@ -107,17 +107,11 @@ Gestionadas por `hardhat-keystore` o como variables de entorno:
 ```
 contracts/
 ├── AlejandriaRegistry.sol      # Contrato principal
-├── AlejandriaRegistry.t.sol    # Tests Solidity (Foundry)
-├── Counter.sol                  # Contrato de ejemplo del template
-└── Counter.t.sol
+└── AlejandriaRegistry.t.sol    # Tests Solidity (Foundry)
 ignition/modules/
-├── AlejandriaRegistry.ts        # Módulo de despliegue
-└── Counter.ts
+└── AlejandriaRegistry.ts        # Módulo de despliegue
 test/
-├── AlejandriaRegistry.ts        # Tests TypeScript (node:test + viem)
-└── Counter.ts
-scripts/
-└── send-op-tx.ts                # Script de ejemplo para transacciones OP
+└── AlejandriaRegistry.ts        # Tests TypeScript (node:test + viem)
 ```
 
 ---
