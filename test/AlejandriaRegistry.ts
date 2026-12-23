@@ -2,7 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { network } from "hardhat";
-import { keccak256, parseEventLogs, sha256, toBytes, zeroAddress, zeroHash } from "viem";
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  keccak256,
+  maxUint256,
+  parseEventLogs,
+  sha256,
+  toBytes,
+  zeroAddress,
+  zeroHash,
+} from "viem";
 
 const HASH_A = keccak256(toBytes("documento-tesis-alice"));
 const HASH_B = keccak256(toBytes("documento-articulo-bob"));
@@ -1075,6 +1085,147 @@ describe("AlejandriaRegistry", async function () {
         await send(registry, params(HASH_B, { doi: nfd }));
         assert.equal((await registry.read.getByDoi([nfc])).id, 1n);
         assert.equal((await registry.read.getByDoi([nfd])).id, 2n);
+      });
+    });
+  });
+  // ===========================================================================
+  // Propuesta ZOMBIES — 2. Búsquedas
+  // ===========================================================================
+
+  describe("Propuesta ZOMBIES: búsquedas", () => {
+    type Registry = Awaited<ReturnType<typeof deployRegistry>>;
+
+    async function send(
+      registry: Registry,
+      hash: `0x${string}`,
+      overrides: Parameters<typeof makeRegisterParams>[2] = {},
+      pubType: PubType = PublicationType.OTHER,
+      sender = alice,
+    ) {
+      const publicClient = await viem.getPublicClient();
+      const txHash = await registry.write.register(
+        [makeRegisterParams(hash, pubType, overrides)],
+        { account: sender.account },
+      );
+      return publicClient.waitForTransactionReceipt({ hash: txHash });
+    }
+
+    /** Devuelve el nombre y los argumentos del error personalizado con que revirtió la llamada. */
+    async function revertOf(call: Promise<unknown>) {
+      try {
+        await call;
+      } catch (err) {
+        const reverted = err instanceof BaseError
+          ? err.walk((e) => e instanceof ContractFunctionRevertedError)
+          : null;
+        if (reverted instanceof ContractFunctionRevertedError) {
+          return { name: reverted.data?.errorName, args: reverted.data?.args };
+        }
+        throw err;
+      }
+      assert.fail("se esperaba que la llamada revirtiera");
+    }
+
+    describe("Zero", () => {
+      it("getByHash(0x00…) revierte con HashNotFound antes y después de registrar", async () => {
+        const registry = await deployRegistry();
+        assert.deepEqual(await revertOf(registry.read.getByHash([zeroHash])), {
+          name: "HashNotFound",
+          args: [zeroHash],
+        });
+        await send(registry, HASH_A);
+        assert.deepEqual(await revertOf(registry.read.getByHash([zeroHash])), {
+          name: "HashNotFound",
+          args: [zeroHash],
+        });
+      });
+    });
+
+    describe("Boundaries", () => {
+      it("getPublication(uint256 máx) revierte con PublicationNotFound", async () => {
+        const registry = await deployRegistry();
+        await send(registry, HASH_A);
+        assert.deepEqual(await revertOf(registry.read.getPublication([maxUint256])), {
+          name: "PublicationNotFound",
+          args: [maxUint256],
+        });
+      });
+
+      it("con 3 registros, el primero y el último se encuentran por id, hash y DOI", async () => {
+        const registry = await deployRegistry();
+        await send(registry, HASH_A, { title: "PRIMERO", doi: DOI_A });
+        await send(registry, HASH_B, { title: "SEGUNDO", doi: DOI_B });
+        await send(registry, HASH_C, { title: "TERCERO", doi: DOI_C });
+
+        assert.equal((await registry.read.getPublication([1n])).title, "PRIMERO");
+        assert.equal((await registry.read.getByHash([HASH_A])).title, "PRIMERO");
+        assert.equal((await registry.read.getByDoi([DOI_A])).title, "PRIMERO");
+
+        assert.equal((await registry.read.getPublication([3n])).title, "TERCERO");
+        assert.equal((await registry.read.getByHash([HASH_C])).title, "TERCERO");
+        assert.equal((await registry.read.getByDoi([DOI_C])).title, "TERCERO");
+      });
+
+      it("getByHash con el hash en mayúsculas encuentra la publicación", async () => {
+        const registry = await deployRegistry();
+        await send(registry, HASH_A, { title: "MAYUSCULAS" });
+        const upper = `0x${HASH_A.slice(2).toUpperCase()}` as `0x${string}`;
+        assert.notEqual(upper, HASH_A);
+        const pub = await registry.read.getByHash([upper]);
+        assert.equal(pub.title, "MAYUSCULAS");
+        assert.equal(pub.contentHash, HASH_A);
+      });
+
+      it("getByDoi con espacios internos distintos no encuentra la publicación", async () => {
+        const registry = await deployRegistry();
+        await send(registry, HASH_A, { doi: "10.1234/a b" });
+        await assert.rejects(registry.read.getByDoi(["10.1234/a  b"]), /DoiNotFound/);
+        assert.equal((await registry.read.getByDoi(["10.1234/a b"])).id, 1n);
+      });
+    });
+
+    describe("Interface", () => {
+      it("getPublication, getByHash y getByDoi devuelven el mismo struct", async () => {
+        const registry = await deployRegistry();
+        await send(registry, HASH_A, {
+          title: "MISMO STRUCT",
+          doi: DOI_A,
+          ipfsHash: "QmCid",
+          authorNames: ["ALICE", "SIN WALLET"],
+          authorAddresses: [alice.account.address, zeroAddress],
+        }, PublicationType.BOOK);
+
+        const byId = await registry.read.getPublication([1n]);
+        assert.deepEqual(await registry.read.getByHash([HASH_A]), byId);
+        assert.deepEqual(await registry.read.getByDoi([DOI_A]), byId);
+        assert.equal(byId.authorNames.length, 2);
+      });
+
+      it("las búsquedas no cambian el estado ni gastan gas", async () => {
+        const registry = await deployRegistry();
+        const publicClient = await viem.getPublicClient();
+        await send(registry, HASH_A, { doi: DOI_A });
+
+        const blockBefore = await publicClient.getBlockNumber();
+        const balanceBefore = await publicClient.getBalance({ address: alice.account.address });
+
+        await registry.read.getPublication([1n], { account: alice.account.address });
+        await registry.read.getByHash([HASH_A], { account: alice.account.address });
+        await registry.read.getByDoi([DOI_A], { account: alice.account.address });
+
+        assert.equal(await publicClient.getBlockNumber(), blockBefore);
+        assert.equal(await publicClient.getBalance({ address: alice.account.address }), balanceBefore);
+        assert.equal(await registry.read.totalPublications(), 1n);
+      });
+
+      it("DoiNotFound incluye el DOI exacto que se buscó (espacios y Unicode)", async () => {
+        const registry = await deployRegistry();
+        for (const doi of ["10.0000/no-existe", "  10.1234/x  ", "10.1234/teor\u00eda", "10.1234/teori\u0301a"]) {
+          assert.deepEqual(await revertOf(registry.read.getByDoi([doi])), {
+            name: "DoiNotFound",
+            args: [doi],
+          });
+        }
       });
     });
   });

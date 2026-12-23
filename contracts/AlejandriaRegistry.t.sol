@@ -1035,7 +1035,122 @@ contract AlejandriaRegistryTest is Test {
         assertEq(registry.getByDoi(nfd).id, 2);
     }
 
+    // =========================================================================
+    // Propuesta ZOMBIES — 2. Búsquedas
+    // =========================================================================
+
+    // --- búsquedas: Zero ---
+
+    function test_GetByHash_ZeroHash_NeverIndexed() public {
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.HashNotFound.selector, bytes32(0)));
+        registry.getByHash(bytes32(0));
+
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.HashNotFound.selector, bytes32(0)));
+        registry.getByHash(bytes32(0));
+    }
+
+    // --- búsquedas: Boundaries ---
+
+    function test_GetPublication_RevertWhen_IdIsUintMax() public {
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.PublicationNotFound.selector, type(uint256).max)
+        );
+        registry.getPublication(type(uint256).max);
+    }
+
+    function test_Search_FirstAndLastOfThree_ByIdHashAndDoi() public {
+        bytes32 hashC = keccak256("tercer-doc");
+        string memory doiC = "10.0000/test-c";
+        vm.startPrank(alice);
+        _register(HASH_A, "PRIMERO", DOI_A, "");
+        _register(HASH_B, "SEGUNDO", DOI_B, "");
+        _register(hashC, "TERCERO", doiC, "");
+        vm.stopPrank();
+
+        assertEq(registry.getPublication(1).title, "PRIMERO");
+        assertEq(registry.getByHash(HASH_A).title, "PRIMERO");
+        assertEq(registry.getByDoi(DOI_A).title, "PRIMERO");
+
+        assertEq(registry.getPublication(3).title, "TERCERO");
+        assertEq(registry.getByHash(hashC).title, "TERCERO");
+        assertEq(registry.getByDoi(doiC).title, "TERCERO");
+    }
+
+    /// El frontend colapsa espacios al registrar, pero no al buscar.
+    function test_GetByDoi_DifferentInternalWhitespace_NotFound() public {
+        vm.prank(alice);
+        _register(HASH_A, "Espacios", "10.1234/a b", "");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.DoiNotFound.selector, "10.1234/a  b")
+        );
+        registry.getByDoi("10.1234/a  b");
+        assertEq(registry.getByDoi("10.1234/a b").id, 1);
+    }
+
+    // --- búsquedas: Interface ---
+
+    function test_Search_AllLookupsReturnSameStruct() public {
+        AlejandriaRegistry.RegisterParams memory p = _params(HASH_A);
+        p.title = "MISMO STRUCT";
+        p.doi = DOI_A;
+        p.ipfsHash = "QmCid";
+        p.pubType = AlejandriaRegistry.PublicationType.BOOK;
+        p.authorNames = new string[](2);
+        p.authorNames[0] = "ALICE";
+        p.authorNames[1] = "SIN WALLET";
+        p.authorAddresses = new address[](2);
+        p.authorAddresses[0] = alice;
+        p.authorAddresses[1] = address(0);
+        vm.prank(alice);
+        uint256 id = registry.register(p);
+
+        AlejandriaRegistry.Publication memory byId = registry.getPublication(id);
+        _assertSamePublication(byId, registry.getByHash(HASH_A));
+        _assertSamePublication(byId, registry.getByDoi(DOI_A));
+    }
+
+    function test_Search_DoesNotWriteState() public {
+        vm.prank(alice);
+        _register(HASH_A, "Titulo", DOI_A, "");
+
+        vm.record();
+        registry.getPublication(1);
+        registry.getByHash(HASH_A);
+        registry.getByDoi(DOI_A);
+        registry.totalPublications();
+        (, bytes32[] memory writes) = vm.accesses(address(registry));
+
+        assertEq(writes.length, 0);
+        assertEq(registry.totalPublications(), 1);
+    }
+
     // --- helpers ---
+
+    function _assertSamePublication(
+        AlejandriaRegistry.Publication memory a,
+        AlejandriaRegistry.Publication memory b
+    ) internal pure {
+        assertEq(a.id, b.id);
+        assertEq(a.title, b.title);
+        assertEq(uint8(a.pubType), uint8(b.pubType));
+        assertEq(a.registrationDate, b.registrationDate);
+        assertEq(a.contentHash, b.contentHash);
+        assertEq(a.institution, b.institution);
+        assertEq(a.doi, b.doi);
+        assertEq(a.ipfsHash, b.ipfsHash);
+        assertEq(a.registrant, b.registrant);
+        assertEq(a.isActive, b.isActive);
+        assertEq(a.authorNames.length, b.authorNames.length);
+        for (uint256 i = 0; i < a.authorNames.length; i++) {
+            assertEq(a.authorNames[i], b.authorNames[i]);
+        }
+        assertEq(a.authorAddresses, b.authorAddresses);
+    }
 
     function _params(bytes32 hash) internal view returns (AlejandriaRegistry.RegisterParams memory) {
         return AlejandriaRegistry.RegisterParams({
