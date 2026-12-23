@@ -321,7 +321,370 @@ contract AlejandriaRegistryTest is Test {
         assertEq(registry.totalPublications(), 2);
     }
 
-    // --- helper ---
+    // --- register / totalPublications: Zero ---
+
+    function test_TotalPublications_ZeroRegistrations_ReturnsZero() public view {
+        assertEq(registry.totalPublications(), 0);
+    }
+
+    function test_GetPublication_RevertWhen_NoRegistrations() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.PublicationNotFound.selector, 1)
+        );
+        registry.getPublication(1);
+    }
+
+    // --- register / totalPublications: One ---
+
+    function test_Register_Success_IncrementsCounter() public {
+        assertEq(registry.totalPublications(), 0);
+        vm.prank(alice);
+        uint256 id = _registerDefault(HASH_A);
+        assertEq(id, 1);
+        assertEq(registry.totalPublications(), 1);
+    }
+
+    function test_TotalPublications_OneRegistration_ReturnsOne() public {
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        assertEq(registry.totalPublications(), 1);
+    }
+
+    function test_GetPublication_ExistingId_ReturnsPublication() public {
+        vm.prank(alice);
+        uint256 id = _register(HASH_A, "Tesis por id", DOI_A, "QmCid");
+
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.id, id);
+        assertEq(pub.title, "Tesis por id");
+        assertEq(pub.contentHash, HASH_A);
+        assertEq(pub.doi, DOI_A);
+        assertEq(pub.ipfsHash, "QmCid");
+        assertEq(pub.registrant, alice);
+        assertEq(pub.registrationDate, block.timestamp);
+        assertTrue(pub.isActive);
+    }
+
+    // --- register / totalPublications: Many ---
+
+    function test_TotalPublications_ThreeRegistrations_ReturnsThree() public {
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        vm.prank(bob);
+        _registerDefault(HASH_B);
+        vm.prank(alice);
+        _registerDefault(keccak256("tercer-doc"));
+        assertEq(registry.totalPublications(), 3);
+    }
+
+    function test_Register_Many_EachIsRetrievableByIdHashAndDoi() public {
+        bytes32[3] memory hashes = [HASH_A, HASH_B, keccak256("tercer-doc")];
+        string[3] memory dois = [DOI_A, DOI_B, "10.0000/test-c"];
+        address[3] memory senders = [alice, bob, alice];
+
+        for (uint256 i = 0; i < 3; i++) {
+            vm.prank(senders[i]);
+            uint256 id = _register(hashes[i], "Publicacion", dois[i], "");
+            assertEq(id, i + 1);
+        }
+
+        for (uint256 i = 0; i < 3; i++) {
+            uint256 id = i + 1;
+            assertEq(registry.getPublication(id).contentHash, hashes[i]);
+            assertEq(registry.getPublication(id).registrant, senders[i]);
+            assertEq(registry.getByHash(hashes[i]).id, id);
+            assertEq(registry.getByDoi(dois[i]).id, id);
+        }
+    }
+
+    // --- getPublication: Boundaries ---
+
+    function test_GetPublication_RevertWhen_IdIsZero() public {
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.PublicationNotFound.selector, 0)
+        );
+        registry.getPublication(0);
+    }
+
+    function test_GetPublication_RevertWhen_IdIsCountPlusOne() public {
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        registry.getPublication(1); // último id válido
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.PublicationNotFound.selector, 2)
+        );
+        registry.getPublication(2);
+    }
+
+    // --- register: Exceptions (un registro fallido no altera el estado) ---
+
+    function test_Register_FailedRegistration_DoesNotChangeCounter() public {
+        vm.startPrank(alice);
+        _registerDefault(HASH_A);
+
+        vm.expectRevert(AlejandriaRegistry.EmptyTitle.selector);
+        _register(HASH_B, "", "", "");
+        vm.expectRevert(AlejandriaRegistry.InvalidContentHash.selector);
+        _register(bytes32(0), "Titulo", "", "");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _registerDefault(HASH_A);
+        vm.stopPrank();
+
+        assertEq(registry.totalPublications(), 1);
+    }
+
+    /// _publications, _hashToId y _doiToId son privados: se verifica que no
+    /// crecieron comprobando que el id, el hash y el DOI del intento fallido
+    /// siguen sin poder encontrarse.
+    function test_Register_FailedOnEmptyTitle_DoesNotGrowMappings() public {
+        vm.prank(alice);
+        vm.expectRevert(AlejandriaRegistry.EmptyTitle.selector);
+        _register(HASH_B, "", DOI_B, "");
+        _assertNotIndexed(1, HASH_B, DOI_B);
+    }
+
+    function test_Register_FailedOnDuplicateHash_DoesNotGrowMappings() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", DOI_A, "");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _register(HASH_A, "Copia", DOI_B, "");
+        vm.stopPrank();
+
+        _assertNotIndexed(2, bytes32(0), DOI_B);
+        assertEq(registry.getByHash(HASH_A).title, "Original");
+    }
+
+    function test_Register_FailedOnDuplicateDoi_DoesNotGrowMappings() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", DOI_A, "");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.DoiAlreadyRegistered.selector, DOI_A)
+        );
+        _register(HASH_B, "Copia", DOI_A, "");
+        vm.stopPrank();
+
+        _assertNotIndexed(2, HASH_B, "");
+        assertEq(registry.getByDoi(DOI_A).contentHash, HASH_A);
+    }
+
+    // --- register: Exceptions (duplicados) ---
+
+    /// "id duplicado": el id lo asigna el contrato, así que se prueba enviar
+    /// exactamente el mismo archivo (mismos parámetros) dos veces.
+    function test_RevertWhen_RegisteringSameFileTwice() public {
+        vm.startPrank(alice);
+        uint256 id = _register(HASH_A, "Mi Tesis", DOI_A, "QmCid");
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _register(HASH_A, "Mi Tesis", DOI_A, "QmCid");
+        vm.stopPrank();
+
+        assertEq(registry.totalPublications(), 1);
+        assertEq(registry.getByHash(HASH_A).id, id);
+    }
+
+    function test_RevertWhen_SameHashRegisteredByAnotherAccount() public {
+        vm.prank(alice);
+        _registerDefault(HASH_A);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _registerDefault(HASH_A);
+        assertEq(registry.getByHash(HASH_A).registrant, alice);
+    }
+
+    // --- register: hash null / vacío ---
+    // (hash nulo = bytes32(0) ya cubierto en test_Register_RevertOn_ZeroHash)
+
+    /// Hash "vacío" = SHA-256 de un archivo de 0 bytes. El contrato no lo
+    /// distingue de cualquier otro hash y lo acepta.
+    function test_Register_HashOfEmptyFile_IsAccepted() public {
+        bytes32 emptyFileHash = sha256("");
+        vm.prank(alice);
+        uint256 id = _registerDefault(emptyFileHash);
+        assertEq(registry.getByHash(emptyFileHash).id, id);
+    }
+
+    // --- register: títulos repetidos (el contrato no exige títulos únicos) ---
+
+    function test_Register_SameTitle_DifferentHash_Succeeds() public {
+        vm.startPrank(alice);
+        uint256 id1 = _register(HASH_A, "Mi Tesis", "", "");
+        uint256 id2 = _register(HASH_B, "Mi Tesis", "", "");
+        vm.stopPrank();
+        assertEq(registry.getPublication(id1).title, "Mi Tesis");
+        assertEq(registry.getPublication(id2).title, "Mi Tesis");
+        assertEq(registry.totalPublications(), 2);
+    }
+
+    function test_Register_SameTitleLowercase_Succeeds() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Mi Tesis", "", "");
+        uint256 id2 = _register(HASH_B, "mi tesis", "", "");
+        vm.stopPrank();
+        assertEq(registry.getPublication(id2).title, "mi tesis");
+        assertEq(registry.totalPublications(), 2);
+    }
+
+    function test_Register_SameTitleUppercase_Succeeds() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Mi Tesis", "", "");
+        uint256 id2 = _register(HASH_B, "MI TESIS", "", "");
+        vm.stopPrank();
+        assertEq(registry.getPublication(id2).title, "MI TESIS");
+        assertEq(registry.totalPublications(), 2);
+    }
+
+    // --- register: campos opcionales ---
+
+    function test_Register_WithoutCid_Succeeds() public {
+        vm.prank(alice);
+        uint256 id = _register(HASH_A, "Sin CID", DOI_A, "");
+        AlejandriaRegistry.Publication memory pub = registry.getPublication(id);
+        assertEq(pub.ipfsHash, "");
+        assertEq(registry.totalPublications(), 1);
+    }
+
+    function test_Register_WithoutDoi_IsNotIndexedByEmptyDoi() public {
+        vm.prank(alice);
+        uint256 id = _register(HASH_A, "Sin DOI", "", "");
+        assertEq(registry.getPublication(id).doi, "");
+        assertEq(registry.getByHash(HASH_A).id, id);
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.DoiNotFound.selector, ""));
+        registry.getByDoi("");
+    }
+
+    // --- register: CID único ---
+
+    string constant CID_A = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+    string constant CID_B = "bafybeihkoviema7g3gxyt6la7vd5ho32ictqbilu3wnlo3rs7ewhnp7lly";
+
+    // Zero
+    function test_Register_ManyWithoutCid_Succeeds() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Sin CID 1", "", "");
+        _register(HASH_B, "Sin CID 2", "", "");
+        vm.stopPrank();
+        assertEq(registry.totalPublications(), 2);
+    }
+
+    // Many
+    function test_Register_DifferentCids_Succeed() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Doc A", "", CID_A);
+        _register(HASH_B, "Doc B", "", CID_B);
+        vm.stopPrank();
+        assertEq(registry.getPublication(1).ipfsHash, CID_A);
+        assertEq(registry.getPublication(2).ipfsHash, CID_B);
+    }
+
+    // Exceptions
+    function test_RevertWhen_CidAlreadyRegistered() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", "", CID_A);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.CidAlreadyRegistered.selector, CID_A)
+        );
+        _register(HASH_B, "Copia", "", CID_A);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_CidAlreadyRegisteredByAnotherAccount() public {
+        vm.prank(alice);
+        _register(HASH_A, "Original", "", CID_A);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.CidAlreadyRegistered.selector, CID_A)
+        );
+        _register(HASH_B, "Copia", "", CID_A);
+        assertEq(registry.getPublication(1).registrant, alice);
+    }
+
+    function test_Register_FailedOnDuplicateCid_DoesNotChangeState() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", DOI_A, CID_A);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.CidAlreadyRegistered.selector, CID_A)
+        );
+        _register(HASH_B, "Copia", DOI_B, CID_A);
+        vm.stopPrank();
+
+        assertEq(registry.totalPublications(), 1);
+        _assertNotIndexed(2, HASH_B, DOI_B);
+    }
+
+    // Interface: prioridad de errores (hash → DOI → CID)
+    function test_Register_DuplicateHashAndCid_RevertsWithHashError() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", "", CID_A);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.ContentHashAlreadyRegistered.selector, HASH_A)
+        );
+        _register(HASH_A, "Copia", "", CID_A);
+        vm.stopPrank();
+    }
+
+    function test_Register_DuplicateDoiAndCid_RevertsWithDoiError() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Original", DOI_A, CID_A);
+        vm.expectRevert(
+            abi.encodeWithSelector(AlejandriaRegistry.DoiAlreadyRegistered.selector, DOI_A)
+        );
+        _register(HASH_B, "Copia", DOI_A, CID_A);
+        vm.stopPrank();
+    }
+
+    // Boundaries: el contrato compara el CID byte a byte y no lo normaliza
+    // (la normalización le corresponde al frontend).
+    function test_Register_DoesNotNormalizeCidCase() public {
+        vm.startPrank(alice);
+        _register(HASH_A, "Minusculas", "", CID_A);
+        _register(HASH_B, "Mayusculas", "", "BAFYBEIGDYRZT5SFP7UDM7HU76UH7Y26NF3EFUYLQABF3OCLGTQY55FBZDI");
+        vm.stopPrank();
+        assertEq(registry.totalPublications(), 2);
+    }
+
+    // --- helpers ---
+
+    function _register(bytes32 hash, string memory title, string memory doi, string memory cid)
+        internal returns (uint256)
+    {
+        return registry.register(
+            AlejandriaRegistry.RegisterParams({
+                title:           title,
+                authorNames:     emptyNames,
+                authorAddresses: emptyAddrs,
+                pubType:         AlejandriaRegistry.PublicationType.OTHER,
+                contentHash:     hash,
+                institution:     "Universidad de prueba",
+                doi:             doi,
+                ipfsHash:        cid
+            })
+        );
+    }
+
+    /// Comprueba que el id, hash y DOI dados no están indexados.
+    /// Un hash bytes32(0) o un DOI vacío se omiten.
+    function _assertNotIndexed(uint256 id, bytes32 hash, string memory doi) internal {
+        vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.PublicationNotFound.selector, id));
+        registry.getPublication(id);
+        if (hash != bytes32(0)) {
+            vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.HashNotFound.selector, hash));
+            registry.getByHash(hash);
+        }
+        if (bytes(doi).length > 0) {
+            vm.expectRevert(abi.encodeWithSelector(AlejandriaRegistry.DoiNotFound.selector, doi));
+            registry.getByDoi(doi);
+        }
+    }
 
     function _registerDefault(bytes32 hash) internal returns (uint256) {
         return registry.register(

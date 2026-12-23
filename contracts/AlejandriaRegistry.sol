@@ -51,6 +51,7 @@ contract AlejandriaRegistry {
     mapping(uint256 => Publication) private _publications;
     mapping(bytes32  => uint256)    private _hashToId;
     mapping(bytes32  => uint256)    private _doiToId;   // keccak256(doi) => id
+    mapping(bytes32  => uint256)    private _cidToId;   // keccak256(ipfsHash) => id
 
     // ─── Eventos ─────────────────────────────────────────────────────────────
 
@@ -76,6 +77,7 @@ contract AlejandriaRegistry {
     error PublicationInactive(uint256 id);
     error ContentHashAlreadyRegistered(bytes32 contentHash);
     error DoiAlreadyRegistered(string doi);
+    error CidAlreadyRegistered(string cid);
     error HashNotFound(bytes32 contentHash);
     error DoiNotFound(string doi);
     error InvalidContentHash();
@@ -130,6 +132,13 @@ contract AlejandriaRegistry {
             if (_doiToId[doiKey] != 0) revert DoiAlreadyRegistered(p.doi);
         }
 
+        bool hasCid = bytes(p.ipfsHash).length > 0;
+        bytes32 cidKey;
+        if (hasCid) {
+            cidKey = keccak256(bytes(p.ipfsHash));
+            if (_cidToId[cidKey] != 0) revert CidAlreadyRegistered(p.ipfsHash);
+        }
+
         id = ++_count;
 
         _publications[id] = Publication({
@@ -149,6 +158,7 @@ contract AlejandriaRegistry {
 
         _hashToId[p.contentHash] = id;
         if (hasDoi) _doiToId[doiKey] = id;
+        if (hasCid) _cidToId[cidKey] = id;
 
         emit PublicationRegistered(id, msg.sender, p.contentHash, p.pubType);
     }
